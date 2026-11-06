@@ -34,6 +34,41 @@ internal static class SettingsSection
                 ref cfg.AutoRunAtPanel);
         }
 
+        using (var g = SettingsGroup.Begin("Unattended resend"))
+        {
+            g.Row("Character that goes", "When one of this character's FC vessels comes back, it asks your other plugins (SealBreaker, Theseus, Parcae, Calypso, Odysseus, Demeter, Hephaestus, Charon) to stop after their current run, waits until they and the character are free, says so in chat 15 seconds ahead, then goes to the FC workshop with Lifestream, takes repair kits from the company chest with Charon, collects and resends every vessel that is back, puts the unused kits back and waits there. /argus stop cancels. Leave empty to turn it off.", 260f, () =>
+            {
+                var who = cfg.UnattendedCharacter;
+                ImGui.SetNextItemWidth(170f * Dalamud.Interface.Utility.ImGuiHelpers.GlobalScale);
+                if (ImGui.InputTextWithHint("##unattended_character", "off", ref who, 32))
+                {
+                    cfg.UnattendedCharacter = who;
+                    cfg.Save();
+                }
+
+                ImGui.SameLine();
+                if (ImGui.SmallButton("Me##unattended") && Service.ObjectTable.LocalPlayer is { } me)
+                {
+                    cfg.UnattendedCharacter = me.Name.TextValue;
+                    cfg.Save();
+                }
+
+                Styling.Tooltip("Use the character logged in here.");
+            });
+
+            if (!string.IsNullOrWhiteSpace(cfg.UnattendedCharacter))
+            {
+                var trip = plugin.Trip;
+                if (!trip.IsTripCharacter)
+                    g.Note($"Only the client logged in as {cfg.UnattendedCharacter.Trim()} goes.");
+                else if (!string.IsNullOrEmpty(trip.Status))
+                    g.Note(trip.Status);
+                if (trip.LastOutcomeUtc != System.DateTime.MinValue)
+                    g.Note($"Last trip, {Formatting.Duration(System.DateTime.UtcNow - trip.LastOutcomeUtc)} ago: {trip.LastOutcome}");
+                g.Note("Needs Lifestream with the FC house's paths to the entrance and the workshop recorded, and Charon with \"Let other plugins take from and put into the FC chest\" on (FLEET > FC Chest).");
+            }
+        }
+
         using (var g = SettingsGroup.Begin("Edge tab"))
         {
             changed |= g.Toggle("Show an Argus tab on the screen edge",

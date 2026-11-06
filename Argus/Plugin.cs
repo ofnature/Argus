@@ -32,6 +32,8 @@ public sealed class Plugin : IDalamudPlugin
     internal PartsInterop PartsInterop { get; }
     internal RepairInterop RepairInterop { get; }
     internal VoyageRunner Runner { get; }
+
+    internal WorkshopTrip Trip { get; }
     internal FleetSync FleetSync { get; }
     internal PartLocator PartLocator { get; }
     internal CharonFetch CharonFetch { get; }
@@ -67,6 +69,7 @@ public sealed class Plugin : IDalamudPlugin
         PartsInterop = new PartsInterop();
         RepairInterop = new RepairInterop();
         Runner = new VoyageRunner(this);
+        Trip = new WorkshopTrip(this);
         FleetSync = new FleetSync(pluginInterface, Fleet, Config);
         PartLocator = new PartLocator(pluginInterface);
         CharonFetch = new CharonFetch(pluginInterface);
@@ -107,7 +110,7 @@ public sealed class Plugin : IDalamudPlugin
 
         Service.CommandManager.AddHandler(CommandName, new CommandInfo(OnCommand)
         {
-            HelpMessage = "Toggle Argus. /argus planner | loot | config",
+            HelpMessage = "Toggle Argus. /argus planner | loot | config | stop",
         });
         Service.CommandManager.AddHandler(CommandAlias, new CommandInfo(OnCommand)
         {
@@ -128,7 +131,8 @@ public sealed class Plugin : IDalamudPlugin
         PartsInterop.Update(now);
         RepairInterop.Update(now);
         Runner.Update(now);
-        Runner.AutoStart(now, Config.AutoRunAtPanel);
+        Runner.AutoStart(now, Config.AutoRunAtPanel && !Trip.Active);
+        Trip.Update(now);
         FleetSync.Update(now);
         edgeDock.IsOpen = Config.EdgeDockEnabled && edgeDock.AnyTab();
         dtr.Update(now);
@@ -151,6 +155,11 @@ public sealed class Plugin : IDalamudPlugin
             MainWindow.ShowPage(MainWindow.Page.Loot);
         else if (arg.Equals("vessels", StringComparison.OrdinalIgnoreCase))
             MainWindow.ShowPage(MainWindow.Page.Vessels);
+        else if (arg.Equals("stop", StringComparison.OrdinalIgnoreCase))
+        {
+            Trip.Cancel();
+            Runner.Cancel();
+        }
         else
             MainWindow.Toggle();
     }

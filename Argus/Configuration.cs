@@ -102,6 +102,12 @@ public sealed class Configuration : IPluginConfiguration
     /// </summary>
     public bool AutoRunAtPanel;
 
+    /// <summary>
+    /// The character that goes to the workshop on its own when a vessel comes back (the unattended trip,
+    /// <c>WorkshopTrip</c>); empty = no one. A name rather than a switch, so two clients sharing this config never both go.
+    /// </summary>
+    public string UnattendedCharacter = string.Empty;
+
     // Main window
     public bool OpenOnWorkshopEnter = false;
 

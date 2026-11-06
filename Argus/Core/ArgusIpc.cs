@@ -53,7 +53,7 @@ internal sealed class ArgusIpc : IDisposable
         lastError = pi.GetIpcProvider<string>("Argus.LastError");
 
         apiVersion.RegisterFunc(() => ApiVersion);
-        isBusy.RegisterFunc(() => plugin.PlannerInterop.Applying || plugin.PartsInterop.Running || plugin.RepairInterop.Running || plugin.Runner.Running);
+        isBusy.RegisterFunc(() => plugin.PlannerInterop.Applying || plugin.PartsInterop.Running || plugin.RepairInterop.Running || plugin.Runner.Running || plugin.Trip.Active);
         getFleet.RegisterFunc(GetFleet);
         suggestRoute.RegisterFunc(SuggestRoute);
         applyRoute.RegisterFunc(ApplyRoute);
