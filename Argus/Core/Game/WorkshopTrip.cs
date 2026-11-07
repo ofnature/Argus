@@ -73,6 +73,7 @@ internal sealed unsafe class WorkshopTrip
     private static readonly TimeSpan Notice = TimeSpan.FromSeconds(15);
     private static readonly TimeSpan TravelTimeout = TimeSpan.FromMinutes(5);
     private static readonly TimeSpan LifestreamStartGrace = TimeSpan.FromSeconds(15);
+    private static readonly TimeSpan TravelSettle = TimeSpan.FromSeconds(10);
     private static readonly TimeSpan ReachTimeout = TimeSpan.FromSeconds(30);
     private static readonly TimeSpan ChestTimeout = TimeSpan.FromSeconds(60);
     private static readonly TimeSpan ClickGap = TimeSpan.FromSeconds(2);
@@ -97,6 +98,7 @@ internal sealed unsafe class WorkshopTrip
     private DateTime lastClick = DateTime.MinValue;
     private int interacts;
     private bool sawLifestreamBusy;
+    private DateTime travelQuietSince;
     private ChestStep chestStep;
     private int kitsBefore;
     private int kitsTaken;
@@ -283,6 +285,7 @@ internal sealed unsafe class WorkshopTrip
         }
 
         sawLifestreamBusy = false;
+        travelQuietSince = now;
         Begin(Phase.Travelling, now);
         Status = "Travelling to the workshop (Lifestream)…";
     }
@@ -293,11 +296,17 @@ internal sealed unsafe class WorkshopTrip
         if (busy == true)
             sawLifestreamBusy = true;
 
-        if (busy != true && WorkshopReader.IsWorkshopLoaded() && NotFree() == null)
+        var free = NotFree() == null;
+        if (busy != true && free && WorkshopReader.IsWorkshopLoaded())
         {
             BeginKits(now);
             return;
         }
+
+        // Lifestream is done the moment it picks "Move to the company workshop", a moment before the loading screen
+        // starts (seen 2026-11-07: 0.2 s idle and free in the house), so it has stopped only once it stays that way.
+        if (busy == true || !free)
+            travelQuietSince = now;
 
         var waited = now - phaseSince;
         if (waited > TravelTimeout)
@@ -305,7 +314,7 @@ internal sealed unsafe class WorkshopTrip
             lifestream.Abort();
             Fail("did not reach the workshop in 5 minutes");
         }
-        else if (busy != true && NotFree() == null && (sawLifestreamBusy || waited > LifestreamStartGrace))
+        else if (now - travelQuietSince > TravelSettle && (sawLifestreamBusy || waited > LifestreamStartGrace))
         {
             Fail(sawLifestreamBusy ? "Lifestream stopped before the workshop" : "Lifestream did not start");
         }
