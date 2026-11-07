@@ -74,6 +74,11 @@ internal sealed unsafe class WorkshopTrip
     private static readonly TimeSpan TravelTimeout = TimeSpan.FromMinutes(5);
     private static readonly TimeSpan LifestreamStartGrace = TimeSpan.FromSeconds(15);
     private static readonly TimeSpan TravelSettle = TimeSpan.FromSeconds(10);
+
+    /// <summary>How long the panel has to sit on one screen before the trip takes it as left there, not in use.</summary>
+    private static readonly TimeSpan PanelUntouched = TimeSpan.FromSeconds(30);
+
+    private const string Busy = "busy";
     private static readonly TimeSpan ReachTimeout = TimeSpan.FromSeconds(30);
     private static readonly TimeSpan ChestTimeout = TimeSpan.FromSeconds(60);
     private static readonly TimeSpan ClickGap = TimeSpan.FromSeconds(2);
@@ -99,6 +104,8 @@ internal sealed unsafe class WorkshopTrip
     private int interacts;
     private bool sawLifestreamBusy;
     private DateTime travelQuietSince;
+    private string? panelSignature;
+    private DateTime panelSince;
     private ChestStep chestStep;
     private int kitsBefore;
     private int kitsTaken;
@@ -241,7 +248,7 @@ internal sealed unsafe class WorkshopTrip
             lastAsk = now;
         }
 
-        if (Waiting() is { } wait)
+        if (Waiting(now) is { } wait)
         {
             Status = wait;
             return;
@@ -253,7 +260,7 @@ internal sealed unsafe class WorkshopTrip
 
     private void Countdown(DateTime now)
     {
-        if (Waiting() is not null)
+        if (Waiting(now) is not null)
         {
             Begin(Phase.Clearing, now);
             return;
@@ -323,7 +330,10 @@ internal sealed unsafe class WorkshopTrip
     private void BeginKits(DateTime now)
     {
         kitsBefore = PartsInterop.Carried(Supplies.MagitekRepairMaterialsItem);
-        kitsTaken = TripRules.KitsToTake(KitsNeeded(now), kitsBefore);
+        // Already at the panel (left there part-way): the chest is out of reach without leaving it; the run repairs
+        // with what is carried and skips a vessel it cannot.
+        var atPanel = plugin.Runner.PanelSignature() != null;
+        kitsTaken = atPanel ? 0 : TripRules.KitsToTake(KitsNeeded(now), kitsBefore);
         panelResult = null;
         if (kitsTaken == 0)
         {
@@ -432,7 +442,8 @@ internal sealed unsafe class WorkshopTrip
             return;
         }
 
-        if (plugin.Runner.Screen() == PanelText.Screen.TypeSelector)
+        // The first menu once the trip opens the panel; any other panel screen is one a run left part-way.
+        if (plugin.Runner.PanelSignature() != null)
         {
             if (plugin.Runner.Start(now))
             {
@@ -567,8 +578,9 @@ internal sealed unsafe class WorkshopTrip
     }
 
     /// <summary>What still has to finish before the character can be moved, or null when nothing.</summary>
-    private string? Waiting()
+    private string? Waiting(DateTime now)
     {
+        var leftAtPanel = LeftAtPanel(now);
         var busy = suite.Busy();
         if (lifestream.IsBusy() == true)
             busy.Add("Lifestream");
@@ -576,7 +588,28 @@ internal sealed unsafe class WorkshopTrip
             busy.Add("Argus");
         if (busy.Count > 0)
             return $"Waiting for {string.Join(", ", busy)} to finish.";
-        return NotFree() is { } why ? $"Waiting: {why}." : null;
+        if (NotFree() is not { } why)
+            return null;
+        // At the panel the character is busy in its event. One nobody has touched for a while was left by a run that
+        // stopped part-way (or Argus reloading mid-run), and the trip carries on from it rather than wait for ever.
+        if (why == Busy && leftAtPanel)
+            return null;
+        return why == Busy && panelSignature != null
+            ? $"Waiting: at the Voyage Control Panel (taken as left there after {PanelUntouched.TotalSeconds:0} s untouched)."
+            : $"Waiting: {why}.";
+    }
+
+    /// <summary>The character is at the panel, on a screen a run can start from, and it has not changed for a while.</summary>
+    private bool LeftAtPanel(DateTime now)
+    {
+        var signature = plugin.Runner.PanelSignature();
+        if (signature != panelSignature)
+        {
+            panelSignature = signature;
+            panelSince = now;
+        }
+
+        return signature != null && now - panelSince >= PanelUntouched;
     }
 
     /// <summary>Why the character cannot be moved right now, or null when it can.</summary>
@@ -602,7 +635,7 @@ internal sealed unsafe class WorkshopTrip
             return "gathering";
         if (c[ConditionFlag.Casting] || c[ConditionFlag.Occupied] || c[ConditionFlag.OccupiedInEvent] || c[ConditionFlag.OccupiedInQuestEvent]
             || c[ConditionFlag.OccupiedSummoningBell] || c[ConditionFlag.TradeOpen])
-            return "busy";
+            return Busy;
         return null;
     }
 

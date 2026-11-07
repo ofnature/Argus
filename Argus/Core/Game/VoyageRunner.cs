@@ -112,6 +112,12 @@ internal sealed unsafe class VoyageRunner
     private DateTime oddSince;
     private bool oddThisStep;
 
+    /// <summary>Started past the lists (<see cref="PartWay"/>): the vessel whose screen is open joins the run.</summary>
+    private bool pickUp;
+
+    /// <summary>Finalized a report that was open at the start: the menu it leads to is that vessel's.</summary>
+    private bool pickedReport;
+
     public VoyageRunner(Plugin plugin)
     {
         this.plugin = plugin;
@@ -146,6 +152,31 @@ internal sealed unsafe class VoyageRunner
         return id != 0 && plugin.Fleet.Store.TryGet(id, out var fc) ? fc.Vessels : new List<Vessel>();
     }
 
+    /// <summary>
+    /// The panel is open past its lists: a voyage report, a vessel's menu, the map list or the planner. A run can start
+    /// there and carry on with that vessel; the unattended trip finds the character like this when a run stopped
+    /// part-way or Argus reloaded mid-run (seen 2026-11-07, with a report open).
+    /// </summary>
+    public bool PartWay()
+    {
+        if (!WorkshopReader.IsWorkshopLoaded())
+            return false;
+        return PartsInterop.Addon(ResultAddon) != null
+            || MapSelectInterop.IsOpen
+            || plugin.PlannerInterop.IsPlannerOpen
+            || (PartsInterop.Addon(PartsInterop.MenuAddon) != null
+                && (RepairInterop.IsVesselMenu(VesselType.Submarine) || RepairInterop.IsVesselMenu(VesselType.Airship)));
+    }
+
+    /// <summary>What the panel shows (window and menu prompt), or null when a run could not start from it.</summary>
+    public string? PanelSignature()
+    {
+        if (Screen() == PanelText.Screen.Unknown && !PartWay())
+            return null;
+        var menu = PartsInterop.Addon(PartsInterop.MenuAddon);
+        return $"{OpenScreenName()}|{(menu == null ? string.Empty : new AddonMaster.SelectString(menu).Text)}";
+    }
+
     /// <summary>Screen rectangle of the panel's open menu, for docking beside it.</summary>
     public static (float X, float Y, float W, float H)? MenuRect() => RepairInterop.MenuRect();
 
@@ -160,7 +191,7 @@ internal sealed unsafe class VoyageRunner
         var id = plugin.Fleet.CurrentFreeCompanyId;
         if (id == 0 || !plugin.Fleet.Store.TryGet(id, out var fc))
             return "open the Voyage Control Panel in your workshop";
-        if (Screen() == PanelText.Screen.Unknown)
+        if (Screen() == PanelText.Screen.Unknown && !PartWay())
             return "open the Voyage Control Panel";
         if (PanelText.Returned(fc.Vessels, nowUtc).Count == 0)
             return "nothing is back yet";
@@ -183,13 +214,15 @@ internal sealed unsafe class VoyageRunner
             targets.Add(new Target(v.Type, v.Slot, v.Name));
 
         current = null;
+        pickUp = PartWay();
+        pickedReport = false;
         Running = true;
         lastClick = DateTime.MinValue;
         lastProgress = nowUtc;
         progressSignature = string.Empty;
         Status = "Starting…";
-        Service.Log.Information("Argus: collect and resend started for {Count} vessels: {Names}",
-            targets.Count, string.Join(", ", targets.Select(t => t.Name)));
+        Service.Log.Information("Argus: collect and resend started for {Count} vessels: {Names}{Where}",
+            targets.Count, string.Join(", ", targets.Select(t => t.Name)), pickUp ? $" (picking up at {OpenScreenName()})" : string.Empty);
         return true;
     }
 
@@ -397,6 +430,18 @@ internal sealed unsafe class VoyageRunner
 
     private void OnReport(AtkUnitBase* addon, DateTime nowUtc)
     {
+        // Open when the run started: finalize it, and the vessel whose menu that opens joins the run.
+        if (current == null && pickUp)
+        {
+            Status = "Collecting the report that was open…";
+            if (!CanClick(nowUtc))
+                return;
+            pickedReport = true;
+            Clicked(nowUtc, "finalizing the report that was open");
+            new AddonMaster.AirShipExplorationResult(addon).FinalizeReport();
+            return;
+        }
+
         if (current is not { State: TargetState.Picking or TargetState.Collecting })
         {
             Unexpected("A voyage report Argus did not open is on screen; it is left for you.", nowUtc);
@@ -415,6 +460,15 @@ internal sealed unsafe class VoyageRunner
 
     private void OnMapList(DateTime nowUtc)
     {
+        // Open when the run started: that sub's deploy was under way; finish it on the map its planner picks.
+        if (current == null && pickUp && Company()?.Vessels.FirstOrDefault(v => v.Type == VesselType.Submarine && WorkshopReader.IsSelected(v.Type, v.Slot) == true) is { } sub && !sub.IsOut(nowUtc))
+        {
+            plugin.Planner.Select(sub);
+            current = PickUp(sub, TargetState.Deploying);
+            current.MapChosen = false;
+            current.Applied = false;
+        }
+
         if (current is not { State: TargetState.Deploying, Type: VesselType.Submarine })
         {
             Unexpected("The map list is open without Argus deploying; it is left for you.", nowUtc);
@@ -433,6 +487,15 @@ internal sealed unsafe class VoyageRunner
 
     private void OnPlanner(DateTime nowUtc)
     {
+        // Open when the run started: that vessel's deploy was under way; plan it and send it.
+        if (current == null && pickUp && plugin.PlannerInterop.CurrentVessel() is { } at
+            && Company()?.Vessels.FirstOrDefault(v => v.Type == at.Type && v.Slot == at.Slot) is { } opened && !opened.IsOut(nowUtc))
+        {
+            current = PickUp(opened, TargetState.Deploying);
+            current.MapChosen = true;
+            current.Applied = false;
+        }
+
         if (current is not { State: TargetState.Deploying })
         {
             Unexpected("The voyage planner is open without Argus deploying; it is left for you.", nowUtc);
@@ -530,6 +593,7 @@ internal sealed unsafe class VoyageRunner
 
     private void OnTypeSelector(AddonMaster.SelectString menu, List<string> entries, DateTime nowUtc)
     {
+        pickUp = false;
         if (current != null && current.Finished)
             current = null;
         if (WaitingForVoyage())
@@ -575,6 +639,7 @@ internal sealed unsafe class VoyageRunner
 
     private void OnList(AddonMaster.SelectString menu, List<string> entries, VesselType type, DateTime nowUtc)
     {
+        pickUp = false;
         if (WaitingForVoyage())
             return;
         if (current != null)
@@ -650,6 +715,23 @@ internal sealed unsafe class VoyageRunner
     {
         var fc = Company();
         var selected = fc?.Vessels.FirstOrDefault(v => WorkshopReader.IsSelected(v.Type, v.Slot) == true);
+
+        // Open when the run started: carry on with a vessel the run is for, or the one whose report it just
+        // finalized; any other vessel's menu (an idle one, one still out) is walked out of and the vessel left alone.
+        if (current == null && pickUp && selected != null)
+        {
+            var known = targets.Any(t => t.Type == selected.Type && t.Slot == selected.Slot && !t.Finished);
+            if ((known || pickedReport) && !selected.IsOut(nowUtc))
+            {
+                current = PickUp(selected, TargetState.Collecting);
+            }
+            else
+            {
+                Status = "Back to the list…";
+                ClickQuit(menu, entries, nowUtc);
+                return;
+            }
+        }
 
         // A vessel this run already sent, back at its menu: walk out to the list.
         if (current == null && selected != null && targets.Any(t => t.Finished && t.Type == selected.Type && t.Slot == selected.Slot))
@@ -785,6 +867,26 @@ internal sealed unsafe class VoyageRunner
 
         Clicked(nowUtc, "leaving the vessel's menu");
         menu.Entries[quit].Select();
+    }
+
+    /// <summary>
+    /// The target for a vessel picked up part-way, added when the run was not for it (its report was finalized before
+    /// the run started, so it no longer reads as back).
+    /// </summary>
+    private Target PickUp(Vessel vessel, TargetState state)
+    {
+        var target = targets.FirstOrDefault(t => t.Type == vessel.Type && t.Slot == vessel.Slot && !t.Finished);
+        if (target == null)
+        {
+            target = new Target(vessel.Type, vessel.Slot, vessel.Name);
+            targets.Add(target);
+        }
+
+        target.State = state;
+        target.ReturnBefore = vessel.ReturnTime;
+        pickUp = false;
+        Service.Log.Information("Argus: collect and resend: picking up {Vessel} at {Screen}", vessel.Name, OpenScreenName());
+        return target;
     }
 
     /// <summary>Leave this vessel where it is: at its menu it is walked back to the list, anywhere else just passed over.</summary>
