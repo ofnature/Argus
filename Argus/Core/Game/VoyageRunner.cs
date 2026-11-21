@@ -48,6 +48,12 @@ internal sealed unsafe class VoyageRunner
     /// </summary>
     private static readonly TimeSpan UnexpectedGrace = TimeSpan.FromSeconds(2.5);
 
+    /// <summary>
+    /// How long no panel window has to be up before the run takes the panel as closed: one list closes a moment before
+    /// the next menu opens, and the vessel list comes back a moment after the deploy cutscene.
+    /// </summary>
+    private static readonly TimeSpan PanelClosed = TimeSpan.FromSeconds(3);
+
     /// <summary>How many times a vessel is picked from its list before the run decides it will not open.</summary>
     private const int MaxPicks = 3;
 
@@ -111,6 +117,7 @@ internal sealed unsafe class VoyageRunner
     private DateTime lastAutoCheck = DateTime.MinValue;
     private DateTime oddSince;
     private bool oddThisStep;
+    private DateTime menuGoneSince = DateTime.MinValue;
 
     /// <summary>Started past the lists (<see cref="PartWay"/>): the vessel whose screen is open joins the run.</summary>
     private bool pickUp;
@@ -216,6 +223,7 @@ internal sealed unsafe class VoyageRunner
         current = null;
         pickUp = PartWay();
         pickedReport = false;
+        menuGoneSince = DateTime.MinValue;
         Running = true;
         lastClick = DateTime.MinValue;
         lastProgress = nowUtc;
@@ -384,11 +392,17 @@ internal sealed unsafe class VoyageRunner
         var menu = PartsInterop.Addon(PartsInterop.MenuAddon);
         if (menu == null)
         {
-            // The last vessel is out and the game closed the panel: nothing is left to walk out of.
+            // Every vessel done and the panel closed, the run's own Cancel or the game's. Only once it has stayed shut:
+            // finishing in the gap between two menus left the next one open (2026-11-20/21, every unattended run).
             if (current == null && targets.All(t => t.Finished))
             {
-                Finish();
-                return;
+                if (menuGoneSince == DateTime.MinValue)
+                    menuGoneSince = nowUtc;
+                if (nowUtc - menuGoneSince >= PanelClosed)
+                {
+                    Finish();
+                    return;
+                }
             }
 
             Status = "Waiting for the game…";
@@ -564,6 +578,7 @@ internal sealed unsafe class VoyageRunner
 
     private void OnMenu(AtkUnitBase* addon, DateTime nowUtc)
     {
+        menuGoneSince = DateTime.MinValue;
         var menu = new AddonMaster.SelectString(addon);
         var entries = menu.Entries.Select(e => e.Text).ToList();
 
@@ -611,14 +626,16 @@ internal sealed unsafe class VoyageRunner
             if (!CanClick(nowUtc))
                 return;
 
+            // The run finishes once the menu has closed (above), so a Cancel the game did not take is tried again.
             var cancel = PanelText.Find(entries, PanelText.CancelPanel);
-            if (cancel >= 0)
+            if (cancel < 0)
             {
-                Clicked(nowUtc, "leaving the panel");
-                menu.Entries[cancel].Select();
+                Finish();
+                return;
             }
 
-            Finish();
+            Clicked(nowUtc, "leaving the panel");
+            menu.Entries[cancel].Select();
             return;
         }
 
