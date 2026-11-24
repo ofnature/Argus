@@ -36,7 +36,7 @@ internal static class SettingsSection
 
         using (var g = SettingsGroup.Begin("Unattended resend"))
         {
-            g.Row("Character that goes", "When one of this character's FC vessels comes back, it asks your other plugins (SealBreaker, Theseus, Parcae, Calypso, Odysseus, Demeter, Hephaestus, Charon) to stop after their current run, waits until they and the character are free, says so in chat 15 seconds ahead, then goes to the FC workshop with Lifestream, takes repair kits from the company chest with Charon, collects and resends every vessel that is back, puts the unused kits back and waits there. /argus stop cancels. Leave empty to turn it off.", 260f, () =>
+            g.Row("Character that goes", "When one of this character's FC vessels comes back, it asks your other plugins (SealBreaker, Theseus, Parcae, Calypso, Odysseus, Demeter, Hephaestus, Charon) to stop after their current run, waits until they and the character are free, says so in chat 15 seconds ahead, then goes to the FC workshop with Lifestream, takes repair kits (and tanks, below) from the company chest with Charon, collects and resends every vessel that is back, puts the unused ones back and waits there. If Lifestream stops on the way, it tries once more. /argus stop cancels. Leave empty to turn it off.", 260f, () =>
             {
                 var who = cfg.UnattendedCharacter;
                 ImGui.SetNextItemWidth(170f * Dalamud.Interface.Utility.ImGuiHelpers.GlobalScale);
@@ -54,6 +54,28 @@ internal static class SettingsSection
                 }
 
                 Styling.Tooltip("Use the character logged in here.");
+            });
+
+            g.Row("Ceruleum tanks to keep", "In the bags and the company chest together. The trip takes tanks from the workshop's chest up to this many, buys what the chest is short of from the mammet beside it (Company Credit Exchange: 100 company credits a tank, FC rank 6 and the right to spend credits), and puts the ones the voyages did not use back into the chest. 0 = the trip leaves tanks alone.", 260f, () =>
+            {
+                var stock = cfg.TankStock;
+                ImGui.SetNextItemWidth(120f * Dalamud.Interface.Utility.ImGuiHelpers.GlobalScale);
+                if (ImGui.InputInt("##tank_stock", ref stock, 10, 100))
+                {
+                    cfg.TankStock = System.Math.Clamp(stock, 0, 9999);
+                    cfg.Save();
+                }
+            });
+
+            g.Row("Company credits to keep", "The trip never buys tanks with credits below this. When it cannot afford them all, it buys what it can, sends the vessels with the tanks carried and says so.", 260f, () =>
+            {
+                var reserve = cfg.CreditReserve;
+                ImGui.SetNextItemWidth(120f * Dalamud.Interface.Utility.ImGuiHelpers.GlobalScale);
+                if (ImGui.InputInt("##credit_reserve", ref reserve, 1000, 100000))
+                {
+                    cfg.CreditReserve = System.Math.Max(0, reserve);
+                    cfg.Save();
+                }
             });
 
             if (!string.IsNullOrWhiteSpace(cfg.UnattendedCharacter))

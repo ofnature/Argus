@@ -24,13 +24,16 @@ namespace Argus.Core.Game;
 /// The unattended trip (asked for 2026-11-05: vessels come back while the user is at work and sit idle). When a vessel
 /// of this character's FC is back and this is the character named in Settings, it asks the user's other automation
 /// plugins to stop after their current run (<see cref="SuitePlugins"/>), waits until they and the character are free,
-/// gives 15 seconds' notice in chat, then: Lifestream to the FC workshop, Magitek Repair Materials out of the
-/// workshop's company chest (Charon), the Voyage Control Panel and a collect-and-resend run
-/// (<see cref="VoyageRunner"/>), the kits it took and did not use back into the chest, and it waits there for the
-/// next one.
+/// gives 15 seconds' notice in chat, then: Lifestream to the FC workshop, Magitek Repair Materials and ceruleum tanks
+/// out of the workshop's company chest (Charon), tanks the chest is short of bought from the workshop's mammet, the
+/// Voyage Control Panel and a collect-and-resend run (<see cref="VoyageRunner"/>), the kits and tanks it took or
+/// bought and did not use back into the chest, and it waits there for the next one.
 ///
 /// <para>The workshop has its own company chest a few yalms from the panel (seen in the Empyreum workshop
-/// 2026-11-05, Daedalus recording), so the kits never leave the workshop. A voyage the trip has gone for once is not
+/// 2026-11-05, Daedalus recording), so the kits never leave the workshop. Tanks are a stock the player sets
+/// (<see cref="Configuration.TankStock"/>, bags and chest together), topped up with company credits down to
+/// <see cref="Configuration.CreditReserve"/>; a purchase that cannot be made is noted and the run goes ahead with the
+/// tanks carried. A voyage the trip has gone for once is not
 /// gone for again (<see cref="TripRules.Due"/>), so a trip that fails or is stopped does not repeat until another
 /// vessel comes back. Anything unexpected ends the trip and leaves the character where it is.</para>
 /// </summary>
@@ -47,10 +50,11 @@ internal sealed unsafe class WorkshopTrip
         Countdown,
 
         Travelling,
-        TakingKits,
+        TakingSupplies,
+        BuyingTanks,
         AtPanel,
         Collecting,
-        ReturningKits,
+        ReturningSupplies,
     }
 
     private enum ChestStep
@@ -60,12 +64,40 @@ internal sealed unsafe class WorkshopTrip
         Closing,
     }
 
+    private enum BuyStep
+    {
+        /// <summary>Walking to the mammet, then its menu's "Company Credit Exchange".</summary>
+        Find,
+
+        /// <summary>The credit shop is open: ask for the next lot.</summary>
+        Shop,
+
+        /// <summary>Waiting for the game's "Purchase ... for N company credits?".</summary>
+        Confirm,
+
+        /// <summary>Answered Yes: waiting for the tanks in the bags.</summary>
+        Delivered,
+
+        Close,
+    }
+
     /// <summary>EObjName rows: the panel (AutoRetainer's <c>Lang.PanelName</c>) and the workshop's company chest.</summary>
     private const uint PanelNameRow = 2005274;
     private const uint ChestNameRow = 2000470;
 
+    /// <summary>
+    /// ENpcBase row of "Mammet Voyager #004A", the workshop's company credit shop (FccShop 2752515: Ceruleum Tank, 100
+    /// credits, FC rank 6). Talking to it opens a <c>SelectIconString</c>, then <c>FreeCompanyCreditShop</c>; a purchase
+    /// is callback <c>0, row, quantity</c> and a <c>SelectYesno</c>; the shop closes with <c>-1</c> (Daedalus recording
+    /// 2026-11-24).
+    /// </summary>
+    private const uint MammetNpc = 1011274;
+
     private const string ChestAddon = "FreeCompanyChest";
     private const string MenuAddon = "SelectString";
+    private const string MammetMenuAddon = "SelectIconString";
+    private const string ShopAddon = "FreeCompanyCreditShop";
+    private const string ConfirmAddon = "SelectYesno";
 
     private static readonly TimeSpan Interval = TimeSpan.FromMilliseconds(500);
     private static readonly TimeSpan IdleCheckEvery = TimeSpan.FromSeconds(5);
@@ -106,9 +138,23 @@ internal sealed unsafe class WorkshopTrip
     private DateTime travelQuietSince;
     private string? panelSignature;
     private DateTime panelSince;
+    private bool travelRetried;
     private ChestStep chestStep;
+    private readonly Queue<(uint Item, int Quantity)> moves = new();
     private int kitsBefore;
     private int kitsTaken;
+    private int tanksBefore;
+    private int tanksAsked;
+    private bool chestCheckedForTanks;
+    private BuyStep buyStep;
+    private int buyQuantity;
+    private long buyCost;
+    private int buyExpect;
+    private int tanksBought;
+    private long tanksCost;
+    private string? buyStopped;
+    private readonly List<string> notes = new();
+    private string? reachError;
     private string? panelResult;
 
     public WorkshopTrip(Plugin plugin)
@@ -157,7 +203,7 @@ internal sealed unsafe class WorkshopTrip
     {
         if (!Active)
             return;
-        if (Current is Phase.Travelling or Phase.TakingKits or Phase.AtPanel or Phase.ReturningKits)
+        if (Current is Phase.Travelling or Phase.TakingSupplies or Phase.BuyingTanks or Phase.AtPanel or Phase.ReturningSupplies)
             lifestream.Abort();
         plugin.Runner.Cancel();
         End("Stopped by you.", false);
@@ -185,9 +231,12 @@ internal sealed unsafe class WorkshopTrip
             case Phase.Travelling:
                 Travelling(now);
                 break;
-            case Phase.TakingKits:
-                if (MoveKits(now, take: true) == true)
-                    Begin(Phase.AtPanel, now);
+            case Phase.TakingSupplies:
+                if (MoveSupplies(now, take: true) == true)
+                    AfterChest(now);
+                break;
+            case Phase.BuyingTanks:
+                BuyingTanks(now);
                 break;
             case Phase.AtPanel:
                 AtPanel(now);
@@ -195,8 +244,8 @@ internal sealed unsafe class WorkshopTrip
             case Phase.Collecting:
                 Collecting(now);
                 break;
-            case Phase.ReturningKits:
-                if (MoveKits(now, take: false) == true)
+            case Phase.ReturningSupplies:
+                if (MoveSupplies(now, take: false) == true)
                     End(panelResult ?? "Done.", true);
                 break;
         }
@@ -275,7 +324,7 @@ internal sealed unsafe class WorkshopTrip
 
         if (WorkshopReader.IsWorkshopLoaded())
         {
-            BeginKits(now);
+            BeginSupplies(now);
             return;
         }
 
@@ -291,6 +340,7 @@ internal sealed unsafe class WorkshopTrip
             return;
         }
 
+        travelRetried = false;
         sawLifestreamBusy = false;
         travelQuietSince = now;
         Begin(Phase.Travelling, now);
@@ -306,7 +356,7 @@ internal sealed unsafe class WorkshopTrip
         var free = NotFree() == null;
         if (busy != true && free && WorkshopReader.IsWorkshopLoaded())
         {
-            BeginKits(now);
+            BeginSupplies(now);
             return;
         }
 
@@ -319,30 +369,82 @@ internal sealed unsafe class WorkshopTrip
         if (waited > TravelTimeout)
         {
             lifestream.Abort();
-            Fail("did not reach the workshop in 5 minutes");
+            TravelFailed(now, "did not reach the workshop in 5 minutes");
         }
         else if (now - travelQuietSince > TravelSettle && (sawLifestreamBusy || waited > LifestreamStartGrace))
         {
-            Fail(sawLifestreamBusy ? "Lifestream stopped before the workshop" : "Lifestream did not start");
+            TravelFailed(now, sawLifestreamBusy ? "Lifestream stopped before the workshop" : "Lifestream did not start");
         }
     }
 
-    private void BeginKits(DateTime now)
+    /// <summary>
+    /// Lifestream gives up on a step after 30 s: the house's entry prompt never came (2026-11-22), the teleport did
+    /// not start right after a duty (2026-11-23). A second go from wherever it stopped is asked for once.
+    /// </summary>
+    private void TravelFailed(DateTime now, string reason)
+    {
+        if (!travelRetried && lifestream.GoToWorkshop())
+        {
+            travelRetried = true;
+            Service.Log.Information("Argus: unattended trip: {Reason}; asking Lifestream once more", reason);
+            Chat($"{reason}; trying once more.");
+            sawLifestreamBusy = false;
+            travelQuietSince = now;
+            Begin(Phase.Travelling, now);
+            Status = "Travelling to the workshop (Lifestream, second try)…";
+            return;
+        }
+
+        Fail(reason);
+    }
+
+    private void BeginSupplies(DateTime now)
     {
         kitsBefore = PartsInterop.Carried(Supplies.MagitekRepairMaterialsItem);
-        // Already at the panel (left there part-way): the chest is out of reach without leaving it; the run repairs
-        // with what is carried and skips a vessel it cannot.
+        tanksBefore = PartsInterop.Carried(Supplies.CeruleumTankItem);
+        // Already at the panel (left there part-way): the chest and the mammet are out of reach without leaving it;
+        // the run repairs and fuels with what is carried and skips a vessel it cannot.
         var atPanel = plugin.Runner.PanelSignature() != null;
-        kitsTaken = atPanel ? 0 : TripRules.KitsToTake(KitsNeeded(now), kitsBefore);
+        kitsTaken = atPanel ? 0 : TripRules.ToTake(KitsNeeded(now), kitsBefore);
+        tanksAsked = atPanel ? 0 : TripRules.ToTake(plugin.Config.TankStock, tanksBefore);
+        chestCheckedForTanks = false;
+        tanksBought = 0;
+        tanksCost = 0;
+        buyStopped = null;
         panelResult = null;
-        if (kitsTaken == 0)
+
+        moves.Clear();
+        if (kitsTaken > 0)
+            moves.Enqueue((Supplies.MagitekRepairMaterialsItem, kitsTaken));
+        if (tanksAsked > 0)
+            moves.Enqueue((Supplies.CeruleumTankItem, tanksAsked));
+        if (moves.Count == 0)
         {
             Begin(Phase.AtPanel, now);
             return;
         }
 
         chestStep = ChestStep.Open;
-        Begin(Phase.TakingKits, now);
+        Begin(Phase.TakingSupplies, now);
+    }
+
+    /// <summary>Out of the chest: to the mammet when the chest had too few tanks for the stock, else to the panel.</summary>
+    private void AfterChest(DateTime now)
+    {
+        if (tanksAsked > 0 && PartsInterop.Carried(Supplies.CeruleumTankItem) < plugin.Config.TankStock)
+        {
+            if (chestCheckedForTanks)
+            {
+                buyStep = BuyStep.Find;
+                Begin(Phase.BuyingTanks, now);
+                return;
+            }
+
+            // Charon could not look (not loaded, turned off, bags full): buying now could buy what the chest holds.
+            notes.Add("No tanks bought: the company chest could not be checked for them.");
+        }
+
+        Begin(Phase.AtPanel, now);
     }
 
     /// <summary>Kits to repair every part of every vessel that is back: the most the run can use.</summary>
@@ -367,27 +469,50 @@ internal sealed unsafe class WorkshopTrip
         return kits;
     }
 
+    private static string Things(uint item) => item == Supplies.CeruleumTankItem ? "ceruleum tanks" : "repair kits";
+
     /// <summary>
-    /// Open the company chest, have Charon take or put back the kits, close it. True when done; a failure ends the
-    /// trip (false); null while under way.
+    /// Open the company chest, have Charon take or put back each of <see cref="moves"/> in turn, close it. True when
+    /// done; a failure ends the trip (false); null while under way.
     /// </summary>
-    private bool? MoveKits(DateTime now, bool take)
+    private bool? MoveSupplies(DateTime now, bool take)
     {
-        var quantity = take ? kitsTaken : TripRules.KitsToReturn(kitsBefore, PartsInterop.Carried(Supplies.MagitekRepairMaterialsItem));
         var window = PartsInterop.Addon(ChestAddon);
         switch (chestStep)
         {
             case ChestStep.Open:
-                Status = take ? $"Taking {quantity} repair kits from the company chest…" : $"Putting {quantity} repair kits back…";
-                if (window == null)
+            {
+                if (moves.Count == 0)
                 {
-                    if (Reach(now, FindByName(ChestNameRow), "company chest") == false)
-                        return false;
+                    chestStep = ChestStep.Closing;
+                    stepSince = now;
                     return null;
                 }
 
-                if (!(take ? chest.Take(Supplies.MagitekRepairMaterialsItem, quantity) : chest.Put(Supplies.MagitekRepairMaterialsItem, quantity)))
+                var (item, quantity) = moves.Peek();
+                Status = take ? $"Taking {quantity} {Things(item)} from the company chest…" : $"Putting {quantity} {Things(item)} back…";
+                if (window == null)
                 {
+                    if (Reach(now, FindByName(ChestNameRow), "company chest") == false)
+                    {
+                        Fail(reachError ?? "could not open the company chest");
+                        return false;
+                    }
+
+                    return null;
+                }
+
+                if (!(take ? chest.Take(item, quantity) : chest.Put(item, quantity)))
+                {
+                    // Tanks the chest does not have are no reason to stop: the mammet sells them. Charon says so in its
+                    // status ("Withdraw: Ceruleum Tank is not in the chest (looked at tab(s) ...)").
+                    if (take && item == Supplies.CeruleumTankItem)
+                    {
+                        chestCheckedForTanks = chest.Status().Contains("not in the chest", StringComparison.OrdinalIgnoreCase);
+                        moves.Dequeue();
+                        return null;
+                    }
+
                     Fail(chest.LastError ?? "Charon refused");
                     return false;
                 }
@@ -395,8 +520,10 @@ internal sealed unsafe class WorkshopTrip
                 chestStep = ChestStep.Asked;
                 stepSince = now;
                 return null;
+            }
 
             case ChestStep.Asked:
+            {
                 if (now - stepSince < TimeSpan.FromSeconds(1) || chest.Busy())
                 {
                     if (now - stepSince > ChestTimeout)
@@ -408,11 +535,17 @@ internal sealed unsafe class WorkshopTrip
                     return null;
                 }
 
-                Service.Log.Information("Argus: Charon finished with the chest: {Status}; carrying {Kits} kits",
-                    chest.Status(), PartsInterop.Carried(Supplies.MagitekRepairMaterialsItem));
-                chestStep = ChestStep.Closing;
+                var (item, _) = moves.Dequeue();
+                var status = chest.Status();
+                Service.Log.Information("Argus: Charon finished with the chest: {Status}; carrying {Count} {Things}",
+                    status, PartsInterop.Carried(item), Things(item));
+                // Whatever it found, the chest has given the tanks it had, unless the bags had no room for them.
+                if (take && item == Supplies.CeruleumTankItem)
+                    chestCheckedForTanks = !status.Contains("no room", StringComparison.OrdinalIgnoreCase);
+                chestStep = ChestStep.Open;
                 stepSince = now;
                 return null;
+            }
 
             default:
                 if (window == null)
@@ -431,6 +564,208 @@ internal sealed unsafe class WorkshopTrip
 
                 return null;
         }
+    }
+
+    /// <summary>
+    /// Buy what the chest was short of from the mammet, within the credit reserve, then close its shop. Only a window
+    /// that will not close or a question it does not recognise ends the trip: a purchase that cannot be made is noted
+    /// and the run goes ahead with the tanks carried.
+    /// </summary>
+    private void BuyingTanks(DateTime now)
+    {
+        var shop = PartsInterop.Addon(ShopAddon);
+        var menu = PartsInterop.Addon(MammetMenuAddon);
+        var carried = PartsInterop.Carried(Supplies.CeruleumTankItem);
+        var stock = plugin.Config.TankStock;
+        switch (buyStep)
+        {
+            case BuyStep.Find:
+            {
+                Status = $"Buying ceruleum tanks from the mammet ({carried} of {stock} carried)…";
+                if (shop != null)
+                {
+                    buyStep = BuyStep.Shop;
+                    stepSince = now;
+                    return;
+                }
+
+                if (menu != null)
+                {
+                    if (now - lastClick < ClickGap)
+                        return;
+                    var entries = new AddonMaster.SelectIconString(menu).Entries;
+                    var index = PanelText.Find(entries.Select(e => e.Text).ToList(), PanelText.MammetShop);
+                    if (index < 0)
+                    {
+                        StopBuying(now, "the mammet's menu has no Company Credit Exchange");
+                        return;
+                    }
+
+                    entries[index].Select();
+                    lastClick = now;
+                    return;
+                }
+
+                if (Reach(now, FindMammet(), "mammet's shop") == false)
+                    StopBuying(now, reachError ?? "could not reach the mammet");
+                return;
+            }
+
+            case BuyStep.Shop:
+            {
+                if (shop == null)
+                {
+                    StopBuying(now, "the mammet's shop closed");
+                    return;
+                }
+
+                if (now - lastClick < ClickGap)
+                    return;
+
+                var master = new AddonMaster.FreeCompanyCreditShop(shop);
+                var row = Array.FindIndex(master.Items, i => i.ItemId == Supplies.CeruleumTankItem);
+                if (row < 0)
+                {
+                    StopBuying(now, "the mammet sells no tanks to this Free Company (it needs rank 6)");
+                    return;
+                }
+
+                var item = master.Items[row];
+                var quantity = Math.Min(
+                    TripRules.TanksToBuy(stock, carried, master.CompanyCredits, plugin.Config.CreditReserve, (int)item.Price),
+                    item.MaxPurchaseSize);
+                if (quantity <= 0)
+                {
+                    if (carried < stock)
+                        StopBuying(now, $"more would spend company credits below the reserve of {plugin.Config.CreditReserve:N0}");
+                    else
+                        buyStep = BuyStep.Close;
+                    stepSince = now;
+                    return;
+                }
+
+                buyQuantity = quantity;
+                buyCost = (long)quantity * item.Price;
+                buyExpect = carried + quantity;
+                // As the game sends it: 0, the row, the quantity (Daedalus recording 2026-11-24: [i0, u0, u1]).
+                Callback.Fire(shop, true, 0, (uint)item.Index, (uint)quantity);
+                lastClick = now;
+                buyStep = BuyStep.Confirm;
+                stepSince = now;
+                return;
+            }
+
+            case BuyStep.Confirm:
+            {
+                var addon = PartsInterop.Addon(ConfirmAddon);
+                if (addon == null)
+                {
+                    if (now - stepSince > TimeSpan.FromSeconds(6))
+                        StopBuying(now, "the game did not ask to confirm the purchase");
+                    return;
+                }
+
+                if (now - lastClick < ClickGap)
+                    return;
+
+                var prompt = new AddonMaster.SelectYesno(addon) { RespectDisabledButtons = true };
+                var text = prompt.Text;
+                if (!TripRules.IsTankPurchasePrompt(text, buyCost))
+                {
+                    Fail($"stopped at a question that is not the purchase of {buyQuantity} tanks for {buyCost:N0} credits; it is left for you: \"{text.Trim()}\"");
+                    return;
+                }
+
+                var yes = prompt.Addon->YesButton;
+                if (yes == null || !yes->IsEnabled)
+                {
+                    prompt.No();
+                    lastClick = now;
+                    StopBuying(now, "the game would not allow the purchase");
+                    return;
+                }
+
+                Service.Log.Information("Argus: buying {Quantity} ceruleum tanks for {Cost} company credits", buyQuantity, buyCost);
+                prompt.Yes();
+                lastClick = now;
+                buyStep = BuyStep.Delivered;
+                stepSince = now;
+                return;
+            }
+
+            case BuyStep.Delivered:
+                if (carried >= buyExpect)
+                {
+                    tanksBought += buyQuantity;
+                    tanksCost += buyCost;
+                    // A lot is at most 99: ask again until the stock is carried.
+                    buyStep = carried >= stock ? BuyStep.Close : BuyStep.Shop;
+                    stepSince = now;
+                    return;
+                }
+
+                if (now - stepSince > TimeSpan.FromSeconds(10))
+                    StopBuying(now, "the tanks did not arrive (are the bags full?)");
+                return;
+
+            default:
+            {
+                if (shop != null || menu != null)
+                {
+                    if (now - stepSince > TimeSpan.FromSeconds(10))
+                    {
+                        Fail("the mammet's shop did not close");
+                        return;
+                    }
+
+                    if (now - lastClick < ClickGap)
+                        return;
+                    lastClick = now;
+                    if (shop != null)
+                    {
+                        Callback.Fire(shop, true, -1);
+                        return;
+                    }
+
+                    var entries = new AddonMaster.SelectIconString(menu).Entries;
+                    var index = PanelText.Find(entries.Select(e => e.Text).ToList(), PanelText.MammetNothing);
+                    if (index >= 0)
+                        entries[index].Select();
+                    return;
+                }
+
+                if (buyStopped != null)
+                    notes.Add(tanksBought > 0
+                        ? $"Bought {tanksBought} ceruleum tanks ({tanksCost:N0} credits), then stopped: {buyStopped}."
+                        : $"No tanks bought: {buyStopped}.");
+                else if (tanksBought > 0)
+                    notes.Add($"Bought {tanksBought} ceruleum tanks ({tanksCost:N0} company credits).");
+                Begin(Phase.AtPanel, now);
+                return;
+            }
+        }
+    }
+
+    /// <summary>Stop buying, say why in the trip's outcome, and close the shop.</summary>
+    private void StopBuying(DateTime now, string reason)
+    {
+        Service.Log.Information("Argus: unattended trip: stopped buying tanks: {Reason}", reason);
+        buyStopped = reason;
+        buyStep = BuyStep.Close;
+        stepSince = now;
+    }
+
+    /// <summary>The nearest workshop mammet (by its NPC row, so any workshop and language).</summary>
+    private static IGameObject? FindMammet()
+    {
+        var player = Service.ObjectTable.LocalPlayer;
+        if (player == null)
+            return null;
+
+        return Service.ObjectTable
+            .Where(o => o.ObjectKind == ObjectKind.EventNpc && o.BaseId == MammetNpc && o.IsTargetable)
+            .OrderBy(o => Vector3.Distance(o.Position, player.Position))
+            .FirstOrDefault();
     }
 
     private void AtPanel(DateTime now)
@@ -456,7 +791,8 @@ internal sealed unsafe class WorkshopTrip
             return;
         }
 
-        Reach(now, FindByName(PanelNameRow), "Voyage Control Panel");
+        if (Reach(now, FindByName(PanelNameRow), "Voyage Control Panel") == false)
+            Fail(reachError ?? "could not open the Voyage Control Panel");
     }
 
     private void Collecting(DateTime now)
@@ -478,14 +814,21 @@ internal sealed unsafe class WorkshopTrip
             : $"{sent} of {plugin.Runner.Targets.Count} sent.");
     }
 
-    /// <summary>The panel part is over: put back what was taken and not used, then end.</summary>
+    /// <summary>The panel part is over: put back what was taken or bought and not used, then end.</summary>
     private void Finish(DateTime now, string result)
     {
         panelResult = result;
-        if (kitsTaken > 0 && TripRules.KitsToReturn(kitsBefore, PartsInterop.Carried(Supplies.MagitekRepairMaterialsItem)) > 0)
+        moves.Clear();
+        var kits = TripRules.ToPutBack(kitsBefore, PartsInterop.Carried(Supplies.MagitekRepairMaterialsItem));
+        if (kitsTaken > 0 && kits > 0)
+            moves.Enqueue((Supplies.MagitekRepairMaterialsItem, kits));
+        var tanks = TripRules.ToPutBack(tanksBefore, PartsInterop.Carried(Supplies.CeruleumTankItem));
+        if (tanksAsked > 0 && tanks > 0)
+            moves.Enqueue((Supplies.CeruleumTankItem, tanks));
+        if (moves.Count > 0)
         {
             chestStep = ChestStep.Open;
-            Begin(Phase.ReturningKits, now);
+            Begin(Phase.ReturningSupplies, now);
             return;
         }
 
@@ -493,14 +836,14 @@ internal sealed unsafe class WorkshopTrip
     }
 
     /// <summary>
-    /// Walk to an object and use it. Null while under way (the caller watches for the window it opens), false when it
-    /// is not there or does not open.
+    /// Walk to an object and use it. Null while under way (the caller watches for the window it opens), false with
+    /// <see cref="reachError"/> when it is not there or does not open.
     /// </summary>
     private bool? Reach(DateTime now, IGameObject? obj, string what)
     {
         if (now - stepSince > ReachTimeout)
         {
-            Fail($"could not open the {what}");
+            reachError = $"could not open the {what}";
             return false;
         }
 
@@ -527,7 +870,7 @@ internal sealed unsafe class WorkshopTrip
             return null;
         if (interacts >= MaxInteracts)
         {
-            Fail($"the {what} did not open");
+            reachError = $"the {what} did not open";
             return false;
         }
 
@@ -651,6 +994,9 @@ internal sealed unsafe class WorkshopTrip
 
     private void End(string outcome, bool ok)
     {
+        if (notes.Count > 0)
+            outcome = $"{outcome} {string.Join(" ", notes)}";
+        notes.Clear();
         if (!ok)
             Service.Log.Warning("Argus: unattended trip {Outcome}", outcome);
         else

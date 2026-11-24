@@ -57,6 +57,14 @@ public static class PanelText
 
     public static readonly string[] DeployAirship = { "Deploy airship on exploratory voyage" };
 
+    /// <summary>
+    /// The workshop mammet's menu (<c>SelectIconString</c>: "Company Credit Exchange", "Small Talk", "Nothing"; Daedalus
+    /// recording 2026-11-24), English only.
+    /// </summary>
+    public static readonly string[] MammetShop = { "Company Credit Exchange" };
+
+    public static readonly string[] MammetNothing = { "Nothing" };
+
     /// <summary>Trimmed, lower case, no trailing full stop: menus and the lists above differ in exactly that.</summary>
     public static string Normalise(string text) => text.Trim().TrimEnd('.', '。').Trim().ToLowerInvariant();
 

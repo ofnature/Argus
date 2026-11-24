@@ -3,7 +3,7 @@ using Argus.Core.Model;
 
 namespace Argus.Tests;
 
-/// <summary>When the unattended trip goes, and the kits it takes from the company chest and puts back.</summary>
+/// <summary>When the unattended trip goes, what it takes from the company chest and puts back, and the tanks it buys.</summary>
 public class TripRulesTests
 {
     private static readonly DateTime Now = new(2026, 11, 6, 12, 0, 0, DateTimeKind.Utc);
@@ -32,17 +32,44 @@ public class TripRulesTests
     [Fact]
     public void KitsTakenAreOnlyWhatIsMissing()
     {
-        Assert.Equal(24, TripRules.KitsToTake(24, 0));
-        Assert.Equal(4, TripRules.KitsToTake(24, 20));
-        Assert.Equal(0, TripRules.KitsToTake(24, 250));
+        Assert.Equal(24, TripRules.ToTake(24, 0));
+        Assert.Equal(4, TripRules.ToTake(24, 20));
+        Assert.Equal(0, TripRules.ToTake(24, 250));
     }
 
     [Fact]
     public void KitsPutBackAreTheUnusedOnesTaken()
     {
         // Carried 10, took 30, used 18: the 12 taken and not used go back, the player's own 10 stay.
-        Assert.Equal(12, TripRules.KitsToReturn(10, 22));
+        Assert.Equal(12, TripRules.ToPutBack(10, 22));
         // Used more than were taken: nothing goes back.
-        Assert.Equal(0, TripRules.KitsToReturn(10, 6));
+        Assert.Equal(0, TripRules.ToPutBack(10, 6));
+    }
+
+    [Fact]
+    public void TanksBoughtFillTheStockWithinTheCreditReserve()
+    {
+        // Stock 50, the chest gave 10: buy 40 at 100 credits each.
+        Assert.Equal(40, TripRules.TanksToBuy(50, 10, 1_000_000, 0, 100));
+        // Already carrying the stock, or no stock kept: nothing.
+        Assert.Equal(0, TripRules.TanksToBuy(50, 468, 1_000_000, 0, 100));
+        Assert.Equal(0, TripRules.TanksToBuy(0, 0, 1_000_000, 0, 100));
+        // 2,550 credits above the reserve buy 25 of the 40, never dipping below it.
+        Assert.Equal(25, TripRules.TanksToBuy(50, 10, 12_550, 10_000, 100));
+        // At or below the reserve: none.
+        Assert.Equal(0, TripRules.TanksToBuy(50, 10, 10_000, 10_000, 100));
+        Assert.Equal(0, TripRules.TanksToBuy(50, 10, 5_000, 10_000, 100));
+    }
+
+    [Fact]
+    public void OnlyThePurchaseOfThatManyTanksIsConfirmed()
+    {
+        // The prompt as the game showed it (Daedalus recording 2026-11-24).
+        Assert.True(TripRules.IsTankPurchasePrompt("Purchase the tank of ceruleum for 100 company credits?", 100));
+        Assert.True(TripRules.IsTankPurchasePrompt("Purchase the 40 tanks of ceruleum for 4,000 company credits?", 4000));
+        // Another amount, another item, another kind of question.
+        Assert.False(TripRules.IsTankPurchasePrompt("Purchase the 40 tanks of ceruleum for 4,000 company credits?", 400));
+        Assert.False(TripRules.IsTankPurchasePrompt("Purchase the Magitek Repair Materials for 100 company credits?", 100));
+        Assert.False(TripRules.IsTankPurchasePrompt("Discard the tank of ceruleum? (100)", 100));
     }
 }

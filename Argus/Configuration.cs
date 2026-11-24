@@ -108,6 +108,16 @@ public sealed class Configuration : IPluginConfiguration
     /// </summary>
     public string UnattendedCharacter = string.Empty;
 
+    /// <summary>
+    /// Ceruleum tanks the trip keeps between the bags and the company chest (user's choice 2026-11-24): it takes them
+    /// from the chest, buys what the chest is short of from the workshop's mammet, and puts the unused ones back.
+    /// 0 = the trip leaves tanks alone.
+    /// </summary>
+    public int TankStock;
+
+    /// <summary>Company credits the trip never spends below when it buys tanks.</summary>
+    public int CreditReserve;
+
     // Main window
     public bool OpenOnWorkshopEnter = false;
 
