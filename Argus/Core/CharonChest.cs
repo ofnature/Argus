@@ -66,17 +66,21 @@ internal sealed class CharonChest
         LastError = null;
         try
         {
+            var before = Status();
             if (gate.InvokeFunc(itemId, quantity, false))
             {
                 Service.Log.Information("Argus: asked Charon to {What} {Quantity} of item {Item}", what, quantity, itemId);
                 return true;
             }
 
+            // Charon's status line is its last chest move: a refusal for a reason rewrites it, while the setting
+            // being off leaves it as it was (Charon's ChestContentsIpc).
             var line = Status();
-            // Charon's status line is its last chest move, which may be older than this refusal.
-            LastError = "Charon refused"
-                + (string.IsNullOrWhiteSpace(line) ? string.Empty : $" (its last chest note: {line})")
-                + ". Is \"Let other plugins take from and put into the FC chest\" on (Charon, FLEET > FC Chest)?";
+            LastError = line != before && !string.IsNullOrWhiteSpace(line)
+                ? $"Charon refused: {line}"
+                : "Charon refused"
+                  + (string.IsNullOrWhiteSpace(line) ? string.Empty : $" (its last chest note: {line})")
+                  + ". Is \"Let other plugins take from and put into the FC chest\" on (Charon, FLEET > FC Chest)?";
         }
         catch (IpcNotReadyError)
         {
