@@ -15,7 +15,7 @@ namespace Argus;
 
 public sealed class Plugin : IDalamudPlugin
 {
-    public const string PluginVersion = "0.1.4";
+    public const string PluginVersion = "0.1.5";
 
     private const string CommandName = "/argus";
 
