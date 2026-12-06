@@ -103,7 +103,13 @@ internal sealed class FleetService
 
         var vessels = WorkshopReader.ReadVessels(fcId, nowUtc);
         if (vessels.Count == 0)
+        {
+            // The vessel arrays fill only once the panel is used, but the bags can be counted from the door: without
+            // this the supplies line kept a count from the day before (2026-12-06: 0 tanks shown, 693 carried).
+            if (Store.TryGet(fcId, out var known))
+                RefreshSupplies(known, nowUtc);
             return;
+        }
 
         LastVesselReadUtc = nowUtc;
 
