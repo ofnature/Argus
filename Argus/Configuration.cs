@@ -109,9 +109,9 @@ public sealed class Configuration : IPluginConfiguration
     public string UnattendedCharacter = string.Empty;
 
     /// <summary>
-    /// Ceruleum tanks the trip keeps between the bags and the company chest (user's choice 2026-11-24): it takes them
-    /// from the chest, buys what the chest is short of from the workshop's mammet, and puts the unused ones back.
-    /// 0 = the trip leaves tanks alone.
+    /// Ceruleum tanks the trip keeps in the bags (user's choices 2026-11-24 and 2026-12-06): before the voyages and again
+    /// after sending, it takes what is missing from the company chest and buys what the chest is short of from the
+    /// workshop's mammet. 0 = the trip leaves tanks alone.
     /// </summary>
     public int TankStock;
 

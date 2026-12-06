@@ -36,7 +36,7 @@ internal static class SettingsSection
 
         using (var g = SettingsGroup.Begin("Unattended resend"))
         {
-            g.Row("Character that goes", "When one of this character's FC vessels comes back, it asks your other plugins (SealBreaker, Theseus, Parcae, Calypso, Odysseus, Demeter, Hephaestus, Charon) to stop after their current run, waits until they and the character are free, says so in chat 15 seconds ahead, then goes to the FC workshop with Lifestream, takes repair kits (and tanks, below) from the company chest with Charon, collects and resends every vessel that is back, puts the unused ones back and waits there. If Lifestream stops on the way, it tries once more. /argus stop cancels. Leave empty to turn it off.", 260f, () =>
+            g.Row("Character that goes", "When one of this character's FC vessels comes back, it asks your other plugins (SealBreaker, Theseus, Parcae, Calypso, Odysseus, Demeter, Hephaestus, Charon) to stop after their current run, waits until they and the character are free, says so in chat 15 seconds ahead, then goes to the FC workshop with Lifestream, takes repair kits (and tanks, below) from the company chest with Charon, collects and resends every vessel that is back, puts the unused kits back, tops the tanks back up and waits there. If Lifestream stops on the way, it tries once more. /argus stop cancels. Leave empty to turn it off.", 260f, () =>
             {
                 var who = cfg.UnattendedCharacter;
                 ImGui.SetNextItemWidth(170f * Dalamud.Interface.Utility.ImGuiHelpers.GlobalScale);
@@ -56,7 +56,7 @@ internal static class SettingsSection
                 Styling.Tooltip("Use the character logged in here.");
             });
 
-            g.Row("Ceruleum tanks to keep", "In the bags and the company chest together. The trip takes tanks from the workshop's chest up to this many, buys what the chest is short of from the mammet beside it (Company Credit Exchange: 100 company credits a tank, FC rank 6 and the right to spend credits), and puts the ones the voyages did not use back into the chest. 0 = the trip leaves tanks alone.", 260f, () =>
+            g.Row("Ceruleum tanks to keep", "In the bags, after every trip. Before the voyages and again after sending, the trip takes what is missing from the workshop's chest and buys what the chest is short of from the mammet beside it (Company Credit Exchange: 100 company credits a tank, FC rank 6 and the right to spend credits). 0 = the trip leaves tanks alone.", 260f, () =>
             {
                 var stock = cfg.TankStock;
                 ImGui.SetNextItemWidth(120f * Dalamud.Interface.Utility.ImGuiHelpers.GlobalScale);

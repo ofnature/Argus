@@ -26,13 +26,14 @@ namespace Argus.Core.Game;
 /// plugins to stop after their current run (<see cref="SuitePlugins"/>), waits until they and the character are free,
 /// gives 15 seconds' notice in chat, then: Lifestream to the FC workshop, Magitek Repair Materials and ceruleum tanks
 /// out of the workshop's company chest (Charon), tanks the chest is short of bought from the workshop's mammet, the
-/// Voyage Control Panel and a collect-and-resend run (<see cref="VoyageRunner"/>), the kits and tanks it took or
-/// bought and did not use back into the chest, and it waits there for the next one.
+/// Voyage Control Panel and a collect-and-resend run (<see cref="VoyageRunner"/>), the kits it took and did not use
+/// back into the chest, the tanks the voyages burned replaced (chest, then mammet), and it waits there for the next one.
 ///
 /// <para>The workshop has its own company chest a few yalms from the panel (seen in the Empyreum workshop
-/// 2026-11-05, Daedalus recording), so the kits never leave the workshop. Tanks are a stock the player sets
-/// (<see cref="Configuration.TankStock"/>, bags and chest together), topped up with company credits down to
-/// <see cref="Configuration.CreditReserve"/>; a purchase that cannot be made is noted and the run goes ahead with the
+/// 2026-11-05, Daedalus recording), so the kits never leave the workshop. Tanks are a minimum the player keeps in the
+/// bags (<see cref="Configuration.TankStock"/>), topped up before the run and again after it (user's choice
+/// 2026-12-06: topping up only before left the bags short by what the voyages burned), with company credits down to
+/// <see cref="Configuration.CreditReserve"/>; a purchase that cannot be made is noted and the trip goes ahead with the
 /// tanks carried. A voyage the trip has gone for once is not
 /// gone for again (<see cref="TripRules.Due"/>), so a trip that fails or is stopped does not repeat until another
 /// vessel comes back. Anything unexpected ends the trip and leaves the character where it is.</para>
@@ -140,10 +141,9 @@ internal sealed unsafe class WorkshopTrip
     private DateTime panelSince;
     private bool travelRetried;
     private ChestStep chestStep;
-    private readonly Queue<(uint Item, int Quantity)> moves = new();
+    private readonly Queue<(uint Item, int Quantity, bool Take)> moves = new();
     private int kitsBefore;
     private int kitsTaken;
-    private int tanksBefore;
     private int tanksAsked;
     private bool chestCheckedForTanks;
     private BuyStep buyStep;
@@ -232,7 +232,8 @@ internal sealed unsafe class WorkshopTrip
                 Travelling(now);
                 break;
             case Phase.TakingSupplies:
-                if (MoveSupplies(now, take: true) == true)
+            case Phase.ReturningSupplies:
+                if (MoveSupplies(now) == true)
                     AfterChest(now);
                 break;
             case Phase.BuyingTanks:
@@ -243,10 +244,6 @@ internal sealed unsafe class WorkshopTrip
                 break;
             case Phase.Collecting:
                 Collecting(now);
-                break;
-            case Phase.ReturningSupplies:
-                if (MoveSupplies(now, take: false) == true)
-                    End(panelResult ?? "Done.", true);
                 break;
         }
     }
@@ -401,23 +398,20 @@ internal sealed unsafe class WorkshopTrip
     private void BeginSupplies(DateTime now)
     {
         kitsBefore = PartsInterop.Carried(Supplies.MagitekRepairMaterialsItem);
-        tanksBefore = PartsInterop.Carried(Supplies.CeruleumTankItem);
+        var tanksBefore = PartsInterop.Carried(Supplies.CeruleumTankItem);
         // Already at the panel (left there part-way): the chest and the mammet are out of reach without leaving it;
         // the run repairs and fuels with what is carried and skips a vessel it cannot.
         var atPanel = plugin.Runner.PanelSignature() != null;
         kitsTaken = atPanel ? 0 : TripRules.ToTake(KitsNeeded(now), kitsBefore);
         tanksAsked = atPanel ? 0 : TripRules.ToTake(plugin.Config.TankStock, tanksBefore);
         chestCheckedForTanks = false;
-        tanksBought = 0;
-        tanksCost = 0;
-        buyStopped = null;
         panelResult = null;
 
         moves.Clear();
         if (kitsTaken > 0)
-            moves.Enqueue((Supplies.MagitekRepairMaterialsItem, kitsTaken));
+            moves.Enqueue((Supplies.MagitekRepairMaterialsItem, kitsTaken, true));
         if (tanksAsked > 0)
-            moves.Enqueue((Supplies.CeruleumTankItem, tanksAsked));
+            moves.Enqueue((Supplies.CeruleumTankItem, tanksAsked, true));
         if (moves.Count == 0)
         {
             Begin(Phase.AtPanel, now);
@@ -428,7 +422,7 @@ internal sealed unsafe class WorkshopTrip
         Begin(Phase.TakingSupplies, now);
     }
 
-    /// <summary>Out of the chest: to the mammet when the chest had too few tanks for the stock, else to the panel.</summary>
+    /// <summary>Out of the chest: to the mammet when the chest had too few tanks for the stock, else <see cref="Next"/>.</summary>
     private void AfterChest(DateTime now)
     {
         if (tanksAsked > 0 && PartsInterop.Carried(Supplies.CeruleumTankItem) < plugin.Config.TankStock)
@@ -436,6 +430,9 @@ internal sealed unsafe class WorkshopTrip
             if (chestCheckedForTanks)
             {
                 buyStep = BuyStep.Find;
+                tanksBought = 0;
+                tanksCost = 0;
+                buyStopped = null;
                 Begin(Phase.BuyingTanks, now);
                 return;
             }
@@ -444,7 +441,16 @@ internal sealed unsafe class WorkshopTrip
             notes.Add("No tanks bought: the company chest could not be checked for them.");
         }
 
-        Begin(Phase.AtPanel, now);
+        Next(now);
+    }
+
+    /// <summary>Supplies done: before the run the panel is next; after it (<see cref="Finish"/> ran) the trip is over.</summary>
+    private void Next(DateTime now)
+    {
+        if (panelResult != null)
+            End(panelResult, true);
+        else
+            Begin(Phase.AtPanel, now);
     }
 
     /// <summary>Kits to repair every part of every vessel that is back: the most the run can use.</summary>
@@ -475,7 +481,7 @@ internal sealed unsafe class WorkshopTrip
     /// Open the company chest, have Charon take or put back each of <see cref="moves"/> in turn, close it. True when
     /// done; a failure ends the trip (false); null while under way.
     /// </summary>
-    private bool? MoveSupplies(DateTime now, bool take)
+    private bool? MoveSupplies(DateTime now)
     {
         var window = PartsInterop.Addon(ChestAddon);
         switch (chestStep)
@@ -489,7 +495,7 @@ internal sealed unsafe class WorkshopTrip
                     return null;
                 }
 
-                var (item, quantity) = moves.Peek();
+                var (item, quantity, take) = moves.Peek();
                 Status = take ? $"Taking {quantity} {Things(item)} from the company chest…" : $"Putting {quantity} {Things(item)} back…";
                 if (window == null)
                 {
@@ -535,7 +541,7 @@ internal sealed unsafe class WorkshopTrip
                     return null;
                 }
 
-                var (item, _) = moves.Dequeue();
+                var (item, _, take) = moves.Dequeue();
                 var status = chest.Status();
                 Service.Log.Information("Argus: Charon finished with the chest: {Status}; carrying {Count} {Things}",
                     status, PartsInterop.Carried(item), Things(item));
@@ -740,7 +746,7 @@ internal sealed unsafe class WorkshopTrip
                         : $"No tanks bought: {buyStopped}.");
                 else if (tanksBought > 0)
                     notes.Add($"Bought {tanksBought} ceruleum tanks ({tanksCost:N0} company credits).");
-                Begin(Phase.AtPanel, now);
+                Next(now);
                 return;
             }
         }
@@ -814,17 +820,22 @@ internal sealed unsafe class WorkshopTrip
             : $"{sent} of {plugin.Runner.Targets.Count} sent.");
     }
 
-    /// <summary>The panel part is over: put back what was taken or bought and not used, then end.</summary>
+    /// <summary>
+    /// The panel part is over: put back the kits taken and not used, and top the bags back up to the tank stock (the
+    /// voyages just burned some): from the chest in the same visit, then the mammet for the rest (<see cref="AfterChest"/>).
+    /// Tanks stay in the bags, which is where the stock is kept.
+    /// </summary>
     private void Finish(DateTime now, string result)
     {
         panelResult = result;
         moves.Clear();
         var kits = TripRules.ToPutBack(kitsBefore, PartsInterop.Carried(Supplies.MagitekRepairMaterialsItem));
         if (kitsTaken > 0 && kits > 0)
-            moves.Enqueue((Supplies.MagitekRepairMaterialsItem, kits));
-        var tanks = TripRules.ToPutBack(tanksBefore, PartsInterop.Carried(Supplies.CeruleumTankItem));
-        if (tanksAsked > 0 && tanks > 0)
-            moves.Enqueue((Supplies.CeruleumTankItem, tanks));
+            moves.Enqueue((Supplies.MagitekRepairMaterialsItem, kits, false));
+        tanksAsked = TripRules.ToTake(plugin.Config.TankStock, PartsInterop.Carried(Supplies.CeruleumTankItem));
+        chestCheckedForTanks = false;
+        if (tanksAsked > 0)
+            moves.Enqueue((Supplies.CeruleumTankItem, tanksAsked, true));
         if (moves.Count > 0)
         {
             chestStep = ChestStep.Open;
